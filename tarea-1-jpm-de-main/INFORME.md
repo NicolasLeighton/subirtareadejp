@@ -1,0 +1,62 @@
+# Intérprete de comandos
+
+Integrantes:
+
+- Diego Eyzaguirre
+- Juan Pablo Moreno
+
+
+## Utilidad de algunas funciones
+
+- `my_strtok`: Esta función es una implementación personalizada de strtok, que se utiliza para dividir una cadena en tokens utilizando un delimitador (13-45).
+- `my_strncmp`: Se utiliza para comparar los primeros caracteres de cadenas, lo cual es clave para identificar comandos como echo o exit (68-77).
+- `echo`: Es una función que imprime en la consola cualquier set de caracteres que se hayan escrito después del comando (90-122).
+- `trim_whitespace`, `strip_newline`, `remove_whitespace`, `trim_newline`: Estas funciones eliminan espacios en blanco y saltos de línea de los comandos ingresados, asegurando que el input del usuario sea procesado de manera limpia.
+- `isatty`: Es una función que determina si esque la Shell se está corriendo desde la línea de comandos o desde un script como en el caso del test, verificando si esque el el descriptor de archivo fd coincide con el dado en main, que en este caso es 0 pues se quiere verificar si esque la entrada es desde stdin o el archivo de prueba (241-247).
+
+
+## Procesamiento de input
+
+El procesamiento de input en nuestra shell [nsh.c](user/nsh.c) comienza con la función [main (249-292)](user/nsh.c?plain=1#L241), al entrar al bucle propio de una Shell, donde se imprime el prompt personalizado, caracterizado por empezar con el símbolo `(:` (en el caso de no estar redirigido el stdin a un script) y se captura el input del usuario usando la función [gets(buf, sizeof(buf)) (156)]((user/nsh.c?plain=1#L256)). Luego, se reemplazan los `\n` por `;` para facilitar la división del comando en partes y se verifica que el comando a ejecutar no sea `NULL (0)`. Luego de esto, se ingresa a un `while` que nos permite separar los comandos en el caso de que haya una cadena de comandos usando `;` (línea 272), verifico nuevamente que el comando no esté vacío, pues si lo es paso al siguiente comando sumando en la dirección de memoria. Por último, verifico si es que el comando es `exit` para salir de la Shell en el caso de que lo sea, y si no lo es, este comando pasa a ser procesado mediante la función [run_command (82-239)](user/nsh.c?plain=1#L82), la cual tiene varias funcionalidades dependiendo de lo solicitado por el comando del usuario.
+
+Al entrar a `run_command` se saltan los espacios previos al contenido del comando que pueden existir (como en el caso `echo hello; echo goodbye`, el `echo` tiene un espacio antes que debe ser eliminado) y si el comando llega a su terminación, salgo de la función. Luego de esto, se inicializan las variables y se verifica si es que va a existir redirección de entrada o salida (línea 90-91) y si es que hay pipes a considerar (línea 92), si es que alguna de estas condiciones se cumple, se le asigna un valor a la variable correspondiente, es posible que cumpla más de un caso a la vez. Luego se analiza en un `if` cual de estas condiciones se debe ejecutar primero (línea 95 a 112), pues el pipe debe ser siempre el último en ejecutarse (línea 115), en esta sección previa al pipe también se preparan los archivos de entrada y salida si es que existe la redirección correspondiente. Luego de haber pasado por la sección de los pipes y la redirección, se verifica si existe un `&` para realizar ejecución paralela de comandos (159-172), y si esque se cumple la condición, el proceso hace fork y el proceso hijo ejecuta el primer comando mientras que el padre ejecuta el segundo, sin esperarse entre sí. Por último, la función `run_command` verifica si el comando a ejecutar es echo, ante lo cual llama a la función echo (línea 193) y le entrega el comando y si es otro comando distinto de echo se prepara el `exec`. Para este caso es necesario modificar el comando, pues `exec` recibe como primer argumento el nombre (fullpath o dirección) del comando a ejecutar (wc por ejemplo) y como segundo argumento el array de argumentos del comando excluyendo el nombre del comando en sí. Luego de preparar los argumentos de `exec`, se hace `fork` y el _proceso hijo_ realiza `exec` mientras el proceso padre hace `wait` (línea 219 a 225). Notar que el proceso hijo no imprime el mensaje de error si se logra realizar `exec`, pues esta función en sí termina al proceso hijo al completar su ejecución. Finalmente, ya habiendo realizado el comando, la función `run_command` restablece el `stdin` y `stdout` en el caso de que hayan sido redirigidos.
+
+Las implementaciones personalizadas son las siguientes:
+
+1. `echo`: El comando `echo` recibe su argumento desde la función `run_command`, luego verifica si existe redirección. Si existe, realiza `dup` para cambiar la dirección donde se escribe (cambia de `stdout` al archivo dado), para luego realizar `printf` sobre el archivo. En el caso de no haber redirección, simplemente escribe a `stdout` con `write` (también podría hacerse con printf) y finalmente escribe un salto de línea. [(57-80)](user/nsh.c?plain=1#L57)
+
+2. Lista de comandos: La Shell puede recibir una lista de varios comandos separados por `;` por medio de main, donde luego de obtener el comando completo, se utiliza `my_strchr` (funciona igual que la función de C) para separar los comandos si encuentra un `;`. Con esto, los comandos son separados a medida que se avanza en el array de argumentos para así ser ejecutados en forma consecutiva [(49-56)]((user/nsh.c?plain=1#L49)). Los comandos se procesan uno por uno llamando a `run_command`.
+
+3. Comandos en paralelo: El carácter `&` se utiliza para ejecutar dos comandos en paralelo (de forma concurrente). Esto se hace mediante un _proceso hijo_ que ejecuta el primer comando y, mientras tanto, el _proceso padre_ continúa ejecutando el siguiente comando sin esperar a que el primero termine [(159-172)](user/nsh.c?plain=1#L159). Primero, se busca el símbolo `&` en la cadena de comandos utilizando `my_strchr`. Se divide el comando en dos partes: la parte anterior a `&` y la parte posterior. El primer comando se ejecuta en un proceso hijo mediante `fork()`, lo que permite que el padre ejecute el siguiente comando (en paralelo). Luego, se llama recursivamente a `run_command` para ejecutar el segundo comando en paralelo. Cabe destacar que `main` espera a que ambos terminen para volver a hacer el prompt de la Shell, y el orden de los comandos ejecutados puede variar pues se ejecutan concurrentemente.
+
+
+## Redirección de entrada y salida
+
+1. La redirección de salida se implementa en la función echo y en `run_command`. Para el primer caso, cuando se detecta el carácter `>`, la shell interpreta que el output debe ser redirigido a un archivo. Para esto, se usa la función `open` con las flags `O_WRONLY | O_CREATE | O_TRUNC` [(142)](user/nsh.c?plain=1#L142) para abrir o crear el archivo de destino si no existe. Después, el descriptor de archivo estándar de salida, `stdout`, es reemplazado temporalmente con el descriptor del archivo, utilizando `dup(fd)` [(150)](user/nsh.c?plain=1#L150). Cuando se ha realizado la redirección, se restaura el descriptor de salida original para evitar que otras salidas se redirijan al archivo. Para el caso de `run_command`, una porción de su código (189-202) verifica si hay redirección de salida (verificación que se hace al iniciar `run_command`), y en el caso de haber modifica de la misma manera que en echo la salida, por medio de `dup`.
+
+2. La redirección de entrada se implementa con el símbolo `<`, el cual se utiliza para redirigir la entrada estándar `stdin` desde un archivo en lugar de leer desde la consola o un pipe. Antes que nada, se verifica si es que hay redirección al comienzo de `run_command` (89), donde se busca el símbolo `<` en la cadena del comando utilizando `my_strchr`. Se separa el comando del nombre del archivo que se usará para redirigir la entrada. Luego en otra porción de código [(177-186)](user/nsh.c?plain=1#L177) se abre el archivo en modo solo lectura `O_RDONLY`. Se redirige la entrada de `stdin` guardando esta con `dup(0)` y luego cerrándola con `close(0)`, luego redirige la entrada estándar al archivo usando `dup(fd)`. Después, se ejecuta el comando con la entrada redirigida desde el archivo. Finalmente, se restaura la entrada estándar original.
+
+
+## Pipes
+
+Los pipes permiten procesar secuencialmente más de un comando al mismo tiempo sobre un conjunto de datos. De esta forma se simplifican procesos más complejos en comandos simplificados. Como fue mencionado en el enunciado, el uso de pipes en la consola permite que la salida del proceso iniciado por el comando a la izquierda del pipe pueda ser utilizada como entrada del proceso iniciado por el comando a la derecha. Los pipes suelen interpretarse con el carácter `|` entre los comandos a ejecutar.
+
+En la función [run_command()](user/nsh.c?plain=1#L82), se verifica si existe un pipe en el
+comando dado desde main, y en el caso de existir se guarda su dirección de memoria (91) en
+`pipe_pos`. Luego, si es que la verificación fue exitosa, se ingresa al `if` propio del pipe handling (114-156), donde primero elimino el pipe reemplazandolo por un `\0`, lo cual me permite separar el comando en dos, el de la izquierda del pipe (llamado `command` luego del splitting) y el de la derecha (llamado `second_command`), en ambos los espacios son eliminados para evitar problemas. Luego procedo a crear el pipe y verificar que haya sido creado correctamente (118-122), en el caso de no crearse correctamente, retorno prematuramente.
+
+Ya habiendo realizado todas las preparaciones necesarias, podemos proceder con el pipe ya creado y su descriptor `p`, el cual es un array de tamaño 2 que me indica el estado de los extremos del pipe (lectura siendo `p[0]` y escritura el siguiente). Realizamos `fork()` para dividir el proceso en uno padre y uno hijo, luego verifico si es que el valor de mi `fork` es 0, caso que me indicaría que se está en el proceso hijo (125-136).
+Dentro del proceso hijo, cierro `stdout` con `close(1)` y luego redirecciono la salida por medio de `dup` al extremo de excritura del pipe. Habiendo hecho esto, cierro ambos extremos del pipe en el proceso hijo y verifico si esque hay un archivo de entrada del que leer, si es que esto es true, el proceso hijo cierra su `stdin` para leer del archivo. Finalmente el proceso hijo llama a `run_command` y le entrega el primer comando (command) y después de terminarlo hace `exit()`. Luego, el proceso padre procede a realizar `fork()` una segunda vez.
+Pasamos al segundo proceso hijo (139-150), el cual hace lo opuesto al primer hijo. Cierra `stdin`, hace `dup` al extremo de lectura, cierra ambos extremos del pipe y luego verifica si es que se le entregó un archivo de salida en la línea de comandos. En el caso de que esto se cumpla, cierra `stdout` para escribir hacia el archivo.
+Terminando, el segundo proceso hijo también llama a `run_command` pero en este caso con el segundo comando (second_command) para después finalizar con `exit()`. Finalmente, el proceso padre cierra ambos extremos del pipe y espera a que los dos procesos hijos terminen.
+
+Toda esta secuencia funciona pues el primer hijo se redirecciona al pipe de escritura, ejecuta el comando, del cual su output va a ser redirigido por el pipe hacia el extremo de lectura, el cual lo tiene el segundo proceso hijo por medio de `dup(p[0])`, por lo que el segundo proceso hijo va a recibir la salida del primer hijo y la va a utilizar como su entrada al momento de ejecutar `run_command`. Esto permite que tenga un pipe entre dos comandos y que el primero le entregue su output al segundo como un input.
+
+
+## Conclusión
+
+Nuestra implementación de la shell proporciona una funcionalidad básica pero robusta, permitiendo a los usuarios ejecutar comandos individuales, listas de comandos secuenciales, y comandos en paralelo con redirección de entrada y salida. Las mejoras incluyen un manejo eficiente de pipes y un control preciso del flujo de entrada/salida mediante descriptores de archivos, lo que ofrece una base sólida para futuras expansiones o la incorporación de características avanzadas como el manejo de señales o la ejecución de scripts.
+
+## Nota
+
+Todos los tests funcionan excepto el de los pipes con redirección pues ese test está mal implementado en testsh, como lo mencioné en el foro
